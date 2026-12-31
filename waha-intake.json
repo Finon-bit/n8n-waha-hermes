@@ -1,0 +1,491 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "simple-waha-intake",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "96023185-5a5a-44ff-af4e-3a886daa8386",
+      "name": "Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        -112,
+        352
+      ],
+      "webhookId": "1f5c6aa1-4eb0-4fd5-a93a-92cafe7682c5",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "NIcpsrGMfBRpaFn1",
+          "name": "Simple WAHA Intake Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $input.first().json; const b = src.body ?? src; const p = b.payload ?? {}; const session = b.session ?? \"waha-local\"; const message_id = (p.key && p.key.id) ? p.key.id : (p.id ?? \"\"); const sender_id = (p.key && p.key.remoteJid) ? p.key.remoteJid : (p.from ?? \"\"); const text = p.body ?? p.text ?? \"\"; const has_media = p.hasMedia === true; return [{ json: { session, message_id, sender_id, text, has_media, valid: !!(session && message_id && sender_id) } }];"
+      },
+      "id": "a4dbe17f-46f4-4cd0-9563-9ba8432060ee",
+      "name": "Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8a99ee9e-e263-4223-ba12-81d1b82991cd",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.sender_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "YOUR_LID_HERE@lid"
+            },
+            {
+              "leftValue": "={{ $json.sender_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "YOUR_PHONR_NUMBER"
+            },
+            {
+              "leftValue": "={{ $json.sender_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "YOUR_PHONE_NUMBER@c.us"
+            },
+            {
+              "leftValue": "={{ $json.sender_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "YOUR_LID_HERE"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "794e9f41-c187-4c7f-a4d2-8e239eefdc2b",
+      "name": "Owner?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.text.trim() }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ $json.has_media }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "daa35ddb-df29-4010-844c-e84ea7332e2d",
+      "name": "Text?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.jobs (session_name, message_id, sender_id, input_text, hermes_idempotency_key) VALUES ($1, $2, $3, $4, 'wa:' || $1 || ':' || $2) ON CONFLICT (session_name, message_id) DO NOTHING RETURNING job_id;",
+        "options": {
+          "queryReplacement": "={{ $json.session }},={{ $json.message_id }},={{ $json.sender_id }},={{ $json.text }}"
+        }
+      },
+      "id": "fc039310-e855-4424-97fc-a3fceb3b412e",
+      "name": "Insert Job",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1120,
+        96
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.job_id }}",
+              "operator": {
+                "type": "number",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e4f29c3a-db5f-4527-95b4-d7d086393cd1",
+      "name": "Job Inserted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) VALUES ($1::bigint, 'progress', $1::text || ':accepted', '📅 Perintah diterima (job #' || $1::text || ')') ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ $(\"Insert Job\").item.json.job_id }}"
+        }
+      },
+      "id": "aed1f6b3-e346-4ee5-9623-b50f3ec06fb9",
+      "name": "Insert Notification",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1568,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "ok": true,
+          "job_id": "={{ $(\"Insert Job\").item.json.job_id }}"
+        },
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c0dd373d-9407-4d16-b2e1-446da3af56ca",
+      "name": "Response OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1792,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "ignored": "duplicate"
+        },
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c0567944-d7fc-4e76-9adb-dac80df8de1e",
+      "name": "Response Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1568,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "ignored": "nontext"
+        },
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "84241bba-8805-4690-9984-6e4bcff89441",
+      "name": "Response Nontext",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1120,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "ignored": "unauthorized"
+        },
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a9d434c1-ce21-4b54-8764-0c16a4e4f081",
+      "name": "Response Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        896,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "ignored": "invalid"
+        },
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c949fdf9-8924-4fe5-96ab-30843bba9217",
+      "name": "Response Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -96,
+        528
+      ],
+      "id": "33ef4695-8d83-4255-a05b-c37839cadfdd",
+      "name": "When Executed by Another Workflow"
+    }
+  ],
+  "connections": {
+    "Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Owner?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner?": {
+      "main": [
+        [
+          {
+            "node": "Text?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text?": {
+      "main": [
+        [
+          {
+            "node": "Insert Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response Nontext",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Job": {
+      "main": [
+        [
+          {
+            "node": "Job Inserted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job Inserted?": {
+      "main": [
+        [
+          {
+            "node": "Insert Notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Notification": {
+      "main": [
+        [
+          {
+            "node": "Response OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "instanceId": "0045e6687d86ce70077ac4fb6d0b715fc178915acf549be0c6a27815baa4994a"
+  }
+}

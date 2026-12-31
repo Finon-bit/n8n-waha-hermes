@@ -1,0 +1,1514 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "314cc55b-53b0-4465-a9d7-4d66f21a515e",
+      "name": "SCHED Submit",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status='submitting', lease_token=gen_random_uuid(), lease_until=now() + interval '60 seconds', submit_attempts=submit_attempts+1, updated_at=now() WHERE job_id = (SELECT job_id FROM simple.jobs WHERE status IN ('queued','submit_unknown') AND next_action_at <= now() AND (lease_until IS NULL OR lease_until < now()) ORDER BY job_id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING job_id, input_text, hermes_idempotency_key, submit_attempts;",
+        "options": {}
+      },
+      "id": "a49b06e5-30c7-4605-9dc9-fb60e0e6493e",
+      "name": "Claim Submit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        224,
+        288
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.job_id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "66d5eded-5895-4bf5-9c84-a4813bd7205f",
+      "name": "Job Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://hermes:8642/v1/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.hermes_idempotency_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ input: $json.input_text }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "93b8a9bc-d32c-485f-bfd4-223a63c7e354",
+      "name": "Post Hermes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        672,
+        192
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "f49h4R5oaccU8tSA",
+          "name": "Hermes API Authorization"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json; const claim = $(\"Claim Submit\").item.json; const status = resp.statusCode; const body = (resp.body && typeof resp.body === \"object\") ? resp.body : {}; let outcome, code = null, run_id = null, final_kind = null; if (status === 202 && body.run_id) { outcome = \"submitted\"; run_id = body.run_id; } else if (status === 404 || status === 405) { outcome = \"manual_review\"; code = \"HTTP_\" + status; final_kind = \"manual_review\"; } else if (status >= 400 && status < 500 && status !== 401 && status !== 403 && status !== 429) { outcome = \"failed_final\"; code = \"HTTP_\" + status; final_kind = \"failed\"; } else { outcome = \"unknown\"; code = body.code || (status ? \"HTTP_\" + status : \"TIMEOUT\"); final_kind = claim.submit_attempts >= 5 ? \"manual_review\" : null; } return [{ json: { job_id: claim.job_id, outcome, code, run_id, final_kind, attempts: claim.submit_attempts } }];"
+      },
+      "id": "37c82b48-ad30-412d-b94f-475cb58e634f",
+      "name": "Classify Submit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "submitted"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f3664a77-6e24-404d-b4f5-9120edfdde20",
+      "name": "Outcome Submitted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status='submitted', hermes_run_id=$2, lease_token=NULL, lease_until=NULL, next_action_at=now()+interval '5 seconds', updated_at=now() WHERE job_id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id, $json.run_id ] }}"
+        }
+      },
+      "id": "2c15004a-29b2-4ad6-999a-ec3defd8c301",
+      "name": "Mark Submitted",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1344,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) VALUES ($1::bigint,'progress',$1::text||':submitted','📤 Dikirim ke Hermes (job #'||$1::text||')') ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [ $(\"Classify Submit\").item.json.job_id ] }}"
+        }
+      },
+      "id": "4db8fd8e-1560-46f8-b765-94cbaac86979",
+      "name": "Notify Submitted",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1568,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.final_kind ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8909df4c-8e93-4883-96e8-c31c798fd910",
+      "name": "Submit Issue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) VALUES ($1::bigint,'final',$1::text||':final:'||$2,'⚠️ Job #'||$1::text||' submit bermasalah ('||$3||')') ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id, $json.final_kind, $json.code ] }}"
+        }
+      },
+      "id": "3b2ab2cf-4ee2-465d-a4f8-30d9144e482b",
+      "name": "Notify Submit Issue",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1568,
+        192
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "0b43fb91-d5ba-4346-bbc4-53b170564df9",
+      "name": "Idle Submit Issue",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        384
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "3a581904-5029-4462-848a-d39ba71cbf74",
+      "name": "Idle Submit",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        672,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "afa29b05-d643-4b15-88f8-0bc9cb364e8c",
+      "name": "SCHED Poll",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET lease_token=gen_random_uuid(), lease_until=now()+interval '60 seconds', poll_attempts=poll_attempts+1, updated_at=now() WHERE job_id = (SELECT job_id FROM simple.jobs WHERE status IN ('submitted','running') AND next_action_at <= now() AND hermes_run_id IS NOT NULL AND (lease_until IS NULL OR lease_until < now()) ORDER BY job_id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING job_id, hermes_run_id, poll_attempts;",
+        "options": {}
+      },
+      "id": "eda120cb-0b84-4d7d-8b36-5f84d5179d3c",
+      "name": "Claim Poll",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        224,
+        992
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.job_id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2b19ee14-b9e0-4aa1-b8e6-14a25f575b8f",
+      "name": "Poll Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ \"http://hermes:8642/v1/runs/\" + $json.hermes_run_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "354533ec-256f-48ef-bd17-e53f75977488",
+      "name": "Get Hermes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        672,
+        896
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "f49h4R5oaccU8tSA",
+          "name": "Hermes API Authorization"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json; const claim = $(\"Claim Poll\").item.json; const status = resp.statusCode; const body = (resp.body && typeof resp.body === \"object\") ? resp.body : {}; const s = body.status; let outcome, code = null, summary = null, output_text = null; if (status === 200 && s === \"completed\") { outcome = \"completed\"; output_text = body.output || body.output_text || body.result || \"\"; } else if (status === 200 && [\"queued\", \"started\", \"running\"].includes(s)) { outcome = \"running\"; } else if (status === 200 && s === \"failed\") { outcome = \"failed\"; summary = body.error || (body.error && body.error.message) || \"\"; } else if (status === undefined || status >= 500) { outcome = \"poll_unknown\"; code = \"TIMEOUT\"; } else { outcome = \"poll_unknown\"; code = \"HTTP_\" + status; } return [{ json: { job_id: claim.job_id, outcome, code, summary, output_text, attempts: claim.poll_attempts } }];"
+      },
+      "id": "b81eb8c7-82f4-4e65-994e-27c51d321513",
+      "name": "Classify Poll",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "completed"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "16a96d4c-530c-42ea-baa2-af26571423c0",
+      "name": "Poll Completed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status='completed', reply_text=CASE WHEN COALESCE($2,'')='' THEN '✅ Selesai (tanpa balasan teks)' ELSE $2 END, lease_token=NULL, lease_until=NULL, updated_at=now() WHERE job_id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id, $json.output_text ] }}"
+        }
+      },
+      "id": "c8ec51ee-ab6d-42a5-9733-4ef63d382177",
+      "name": "Complete Job",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1344,
+        608
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) VALUES ($1::bigint,'final',$1::text||':final:completed',$2) ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [ $(\"Classify Poll\").item.json.job_id, $(\"Classify Poll\").item.json.output_text || \"✅ Selesai (tanpa balasan teks)\" ] }}"
+        }
+      },
+      "id": "4ecd22d6-c2b6-4eb8-b4c6-1523669ff5f5",
+      "name": "Notify Final",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1568,
+        608
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "running"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "88bfc896-545e-4ce1-b5d5-83342b331d00",
+      "name": "Poll Running?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status=CASE WHEN $2::int >= 30 THEN 'manual_review' ELSE 'running' END, lease_token=NULL, lease_until=NULL, next_action_at=now()+interval '5 seconds', updated_at=now() WHERE job_id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id, $json.attempts ] }}"
+        }
+      },
+      "id": "d0dcb0f9-dd20-4bd9-8f1d-a5809cfd943f",
+      "name": "Mark Running",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1568,
+        800
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) SELECT $1::bigint,'final',$1::text||':final:manual_review','⚠️ Job #'||$1::text||' perlu manual review (RUN_STUCK_TIMEOUT)' WHERE $2::int >= 30 ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [ $(\"Classify Poll\").item.json.job_id, $(\"Classify Poll\").item.json.attempts ] }}"
+        }
+      },
+      "id": "d491900e-71aa-4e01-af3e-b949eeb1544d",
+      "name": "Notify Poll Stuck",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1792,
+        800
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "failed"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d706fbaa-2345-454d-a6ed-d3f44d69af78",
+      "name": "Poll Failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1568,
+        1088
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status='failed', last_error_code='RUN_FAILED', last_error_summary=$2, lease_token=NULL, lease_until=NULL, updated_at=now() WHERE job_id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id, $json.summary ] }}"
+        }
+      },
+      "id": "8197f413-38c5-45a3-80cb-fa1351758c6b",
+      "name": "Mark Poll Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1792,
+        992
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) VALUES ($1::bigint,'final',$1::text||':final:failed', CASE WHEN COALESCE($2,'')='' THEN '❌ Job #'||$1::text||' gagal (RUN_FAILED)' ELSE '❌ Job #'||$1::text||' gagal: '||$2 END) ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [ $(\"Classify Poll\").item.json.job_id, $(\"Classify Poll\").item.json.summary ] }}"
+        }
+      },
+      "id": "92ce4214-b3be-427e-8e80-9a44b49e872f",
+      "name": "Notify Poll Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        2016,
+        992
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET last_error_code=$2, lease_token=NULL, lease_until=NULL, next_action_at=now()+interval '10 seconds', updated_at=now() WHERE job_id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id, $json.code ] }}"
+        }
+      },
+      "id": "79d65e69-249a-452d-9fb8-f7cf1fcfd261",
+      "name": "Mark Poll Unknown",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1792,
+        1184
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "bf59cb1d-2454-48e1-90e7-1359cae14e98",
+      "name": "Idle Poll",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        672,
+        1088
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "53fa3361-7eb5-449f-ac9f-b2b7615f4e88",
+      "name": "SCHED Send",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.notifications SET status='sending', lease_token=gen_random_uuid(), lease_until=now()+interval '60 seconds', attempt_count=attempt_count+1 WHERE id = (SELECT id FROM simple.notifications WHERE status='pending' AND next_attempt_at <= now() AND (lease_until IS NULL OR lease_until < now()) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, job_id, message_text, attempt_count;",
+        "options": {}
+      },
+      "id": "bd9d2860-9252-4e89-88da-ce1640ac023e",
+      "name": "Claim Notification",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        224,
+        1600
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0ddc63ad-1bef-46cf-961f-dd5261c03240",
+      "name": "Notif Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT sender_id FROM simple.jobs WHERE job_id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.job_id ] }}"
+        }
+      },
+      "id": "8829b2c9-3399-44b2-b61b-04ba658ade1a",
+      "name": "Get Recipient",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        672,
+        1504
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://waha:3000/api/sendText",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: \"waha-local\", chatId: \"YOUR_PHONE_NUMBER@c.us\", text: $(\"Claim Notification\").item.json.message_text }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "9f8111c8-ac81-49a1-8091-07098aa6dc96",
+      "name": "WAHA SendText",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        896,
+        1504
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "SodATznNpal7q28q",
+          "name": "WAHA API Authorization"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json; const claim = $(\"Claim Notification\").item.json; const status = resp.statusCode; const body = (resp.body && typeof resp.body === \"object\") ? resp.body : {}; const mid = body.id || (body.key && body.key.id) || null; let outcome, code = null, waha_id = null; if (status >= 200 && status < 300 && mid) { outcome = \"sent\"; waha_id = String(mid); } else if (status >= 200 && status < 300) { outcome = \"unknown\"; code = \"NO_MESSAGE_ID\"; } else if (status === undefined || status >= 500) { outcome = \"unknown\"; code = \"TIMEOUT\"; } else { outcome = \"failed\"; code = \"HTTP_\" + status; } return [{ json: { id: claim.id, attempt_count: claim.attempt_count, outcome, code, waha_id } }];"
+      },
+      "id": "d9dc6a2a-d454-4887-9554-0f0ff4dc6a61",
+      "name": "Classify Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "sent"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6d79195d-6c72-4f83-b75e-43adecb1a3cc",
+      "name": "Send Sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.notifications SET status='sent', waha_message_id=$2, lease_token=NULL, lease_until=NULL, sent_at=now() WHERE id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.waha_id ] }}"
+        }
+      },
+      "id": "e4c48f20-c337-4c42-9d55-0474f1019bd1",
+      "name": "Mark Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1568,
+        1408
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "unknown"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e2ec902b-ce4e-4e91-93e9-60302ee262e2",
+      "name": "Send Unknown?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1568,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.notifications SET status=CASE WHEN $2::int >= 3 THEN 'failed' ELSE 'unknown' END, lease_token=NULL, next_attempt_at=now()+interval '30 seconds' WHERE id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.attempt_count ] }}"
+        }
+      },
+      "id": "ec05d055-58fd-4d0f-86da-00b35c72f87b",
+      "name": "Mark Notif Unknown",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1792,
+        1504
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.notifications SET status='failed', lease_token=NULL WHERE id=$1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id ] }}"
+        }
+      },
+      "id": "52c24430-1e81-4982-801e-88311fad0895",
+      "name": "Mark Notif Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1792,
+        1696
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "c0cf5bed-95e1-4140-8c9a-928b0750ac10",
+      "name": "Idle Send",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        672,
+        1696
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "3238628f-8a8b-48d8-9b71-398dca7a48b0",
+      "name": "SCHED Reaper",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        1920
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status = CASE WHEN status='submitting' THEN 'submit_unknown' WHEN status='submit_unknown' THEN 'submit_unknown' ELSE status END, lease_token=NULL, lease_until=NULL, last_error_code='LEASE_EXPIRED', next_action_at=now()+interval '10 seconds', updated_at=now() WHERE lease_until IS NOT NULL AND lease_until < now() AND status IN ('submitting','submit_unknown');",
+        "options": {}
+      },
+      "id": "c0721c8b-da00-4ddd-8d31-6a7c2e7808ec",
+      "name": "Reap Expired Leases",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        224,
+        1920
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status='manual_review', last_error_code='RUN_STUCK_TIMEOUT', lease_token=NULL, lease_until=NULL, updated_at=now() WHERE status IN ('submitted','running') AND created_at < now()-interval '30 minutes';",
+        "options": {}
+      },
+      "id": "756374b9-f25b-4a69-9a9b-4858f5c4bea6",
+      "name": "Reap Poll Stuck",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        448,
+        1920
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.jobs SET status='manual_review', last_error_code='SUBMIT_ATTEMPTS_EXHAUSTED', lease_token=NULL, updated_at=now() WHERE status='submit_unknown' AND submit_attempts >= 5;",
+        "options": {}
+      },
+      "id": "dde65f7b-1b59-488f-9b35-fe6a86d35650",
+      "name": "Reap Submit Exhausted",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        672,
+        1920
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE simple.notifications SET status='unknown', lease_token=NULL, lease_until=NULL, next_attempt_at=now()+interval '30 seconds' WHERE status='sending' AND lease_until < now();",
+        "options": {}
+      },
+      "id": "612b6c12-c9ce-4d90-bbd7-e6aa3f0395e8",
+      "name": "Reap Notif Expired",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        896,
+        1920
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO simple.notifications (job_id, kind, dedupe_key, message_text) SELECT job_id, 'final', job_id::text||':final:manual_review', '⚠️ Job #'||job_id||' perlu manual review ('||COALESCE(last_error_code,'?')||')' FROM simple.jobs WHERE status='manual_review' AND updated_at > now()-interval '5 minutes' ON CONFLICT (dedupe_key) DO NOTHING;",
+        "options": {}
+      },
+      "id": "5ddf21ee-505d-49c5-86c0-828ca477fb7f",
+      "name": "Notify Manual Review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1120,
+        1920
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cE8qFOflik97Vw67",
+          "name": "PostgreSQL Controller App"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "SCHED Submit": {
+      "main": [
+        [
+          {
+            "node": "Claim Submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Submit": {
+      "main": [
+        [
+          {
+            "node": "Job Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Post Hermes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Idle Submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Hermes": {
+      "main": [
+        [
+          {
+            "node": "Classify Submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Submit": {
+      "main": [
+        [
+          {
+            "node": "Outcome Submitted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcome Submitted?": {
+      "main": [
+        [
+          {
+            "node": "Mark Submitted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Submit Issue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Submitted": {
+      "main": [
+        [
+          {
+            "node": "Notify Submitted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit Issue?": {
+      "main": [
+        [
+          {
+            "node": "Notify Submit Issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Idle Submit Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SCHED Poll": {
+      "main": [
+        [
+          {
+            "node": "Claim Poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Poll": {
+      "main": [
+        [
+          {
+            "node": "Poll Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Get Hermes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Idle Poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Hermes": {
+      "main": [
+        [
+          {
+            "node": "Classify Poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Poll": {
+      "main": [
+        [
+          {
+            "node": "Poll Completed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Completed?": {
+      "main": [
+        [
+          {
+            "node": "Complete Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Poll Running?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Job": {
+      "main": [
+        [
+          {
+            "node": "Notify Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Running?": {
+      "main": [
+        [
+          {
+            "node": "Mark Running",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Poll Failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Running": {
+      "main": [
+        [
+          {
+            "node": "Notify Poll Stuck",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Failed?": {
+      "main": [
+        [
+          {
+            "node": "Mark Poll Failed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Poll Unknown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Poll Failed": {
+      "main": [
+        [
+          {
+            "node": "Notify Poll Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SCHED Send": {
+      "main": [
+        [
+          {
+            "node": "Claim Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Notification": {
+      "main": [
+        [
+          {
+            "node": "Notif Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notif Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Get Recipient",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Idle Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recipient": {
+      "main": [
+        [
+          {
+            "node": "WAHA SendText",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WAHA SendText": {
+      "main": [
+        [
+          {
+            "node": "Classify Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Send": {
+      "main": [
+        [
+          {
+            "node": "Send Sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Sent?": {
+      "main": [
+        [
+          {
+            "node": "Mark Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Unknown?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Unknown?": {
+      "main": [
+        [
+          {
+            "node": "Mark Notif Unknown",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Notif Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SCHED Reaper": {
+      "main": [
+        [
+          {
+            "node": "Reap Expired Leases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reap Expired Leases": {
+      "main": [
+        [
+          {
+            "node": "Reap Poll Stuck",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reap Poll Stuck": {
+      "main": [
+        [
+          {
+            "node": "Reap Submit Exhausted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reap Submit Exhausted": {
+      "main": [
+        [
+          {
+            "node": "Reap Notif Expired",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reap Notif Expired": {
+      "main": [
+        [
+          {
+            "node": "Notify Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "instanceId": "0045e6687d86ce70077ac4fb6d0b715fc178915acf549be0c6a27815baa4994a"
+  }
+}
