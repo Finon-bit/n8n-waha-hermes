@@ -1,5 +1,6 @@
 # Simple WhatsApp Controller untuk Hermes AI Automation
-
+![Tampilan Workflow Waha-Intake](SIMPLE-WAHA-INTAKE.png)
+![Tampilan Workflow SIMPLE-WORKER](SIMPLE-WORKER.png)
 Controller WhatsApp → Hermes → n8n yang sederhana, durable, dan mudah dipantau.
 
 **Status:** Selesai / Produksi Aktif  
